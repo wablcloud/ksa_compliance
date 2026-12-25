@@ -16,7 +16,7 @@ from ksa_compliance.ksa_compliance.doctype.zatca_return_against_reference.zatca_
 )
 from ksa_compliance.throw import fthrow
 from ksa_compliance.translation import ft
-from frappe.utils import flt
+from frappe.utils import flt, rounded
 
 from .service import get_right_fieldname, update_result
 from .prepayment_invoice.prepayment_invoice_factory import prepayment_invoice_factory_create
@@ -429,19 +429,11 @@ class Einvoice:
             self.result['invoice']['allowance_total_amount'] = 0
             self.additional_fields_doc.fatoora_invoice_discount_amount = 0
             return
-        discount_amount = abs(self.sales_invoice_doc.discount_amount)
-        if self.sales_invoice_doc.apply_discount_on != 'Grand Total' or discount_amount == 0:
-            self.additional_fields_doc.fatoora_invoice_discount_amount = discount_amount
-            return
-
-        applied_discount_percent = self.sales_invoice_doc.additional_discount_percentage
-        total_without_vat = self.result['invoice']['line_extension_amount']
-        tax_amount = abs(self.sales_invoice_doc.taxes[0].tax_amount)
-        if applied_discount_percent == 0:
-            applied_discount_percent = (discount_amount / (total_without_vat + tax_amount)) * 100
-        applied_discount_amount = total_without_vat * (applied_discount_percent / 100)
-        self.result['invoice']['allowance_total_amount'] = applied_discount_amount
-        self.additional_fields_doc.fatoora_invoice_discount_amount = applied_discount_amount
+        # BR-CO-11: the total allowance (BT-107) is the sum of the document level allowances (BT-92), as rounded in the
+        # XML. Working it out separately from the discount percentage can differ by a halala.
+        discount_amount = sum(rounded(row.amount, 2) for row in self.result['invoice']['allowance_charge'])
+        self.result['invoice']['allowance_total_amount'] = discount_amount
+        self.additional_fields_doc.fatoora_invoice_discount_amount = discount_amount
 
     def get_business_settings_and_seller_details(self):
         # TODO: special validations handling
@@ -722,10 +714,16 @@ class Einvoice:
             tax_percent = abs(item.tax_rate or 0.0)
             tax_amount_with_qty = abs(item.tax_amount or 0.0)
             discount_with_qty = abs(item.discount_amount * item.qty) if has_discount else 0.0
-            amount_with_qty = abs(
-                flt(abs(item.amount) / (1 + (tax_percent / 100)), 2) if is_tax_included else item.amount
-            )
             net_amount_with_qty = abs(item.net_amount)
+            if is_tax_included and not doc.discount_amount:
+                # Without a document discount the amount before VAT is the booked net amount. ERPNext carries the
+                # rounding from one line to the next (two lines of 10.00 are booked as 8.70 and 8.69), so removing the
+                # VAT from each line on its own here would differ by a halala, reported as a discount nobody gave.
+                amount_with_qty = net_amount_with_qty
+            elif is_tax_included:
+                amount_with_qty = flt(abs(item.amount) / (1 + (tax_percent / 100)), 2)
+            else:
+                amount_with_qty = abs(item.amount)
             rate_without_qty = abs(item.rate)
             item_data = {
                 'idx': item.idx,

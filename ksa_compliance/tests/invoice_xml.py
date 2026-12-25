@@ -33,6 +33,30 @@ class InvoiceXml:
         return Decimal((self.tree if element is None else element).findtext(path, namespaces=NAMESPACES))
 
     @property
+    def bt106_sum_of_lines(self) -> Decimal:
+        """Sum of the invoice line net amounts."""
+        return self._amount('cac:LegalMonetaryTotal/cbc:LineExtensionAmount')
+
+    @property
+    def bt107_allowance_total(self) -> Decimal:
+        """Sum of the allowances on document level."""
+        return self._amount('cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount')
+
+    @property
+    def line_net(self) -> list[Decimal]:
+        """The net amount of each invoice line (BT-131)."""
+        return [
+            self._amount('cbc:LineExtensionAmount', line) for line in self.tree.iterfind('cac:InvoiceLine', NAMESPACES)
+        ]
+
+    @property
+    def allowances(self) -> list[Decimal]:
+        """The document level allowances (BT-92), one per VAT category."""
+        return [
+            self._amount('cbc:Amount', allowance) for allowance in self.tree.iterfind('cac:AllowanceCharge', NAMESPACES)
+        ]
+
+    @property
     def bt109_tax_exclusive_amount(self) -> Decimal:
         """Invoice total amount without VAT."""
         return self._amount('cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount')
