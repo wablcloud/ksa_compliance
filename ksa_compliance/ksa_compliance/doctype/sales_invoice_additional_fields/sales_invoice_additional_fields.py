@@ -23,6 +23,7 @@ from frappe.model.document import Document
 from frappe.translate import print_language
 from frappe.utils import now_datetime, get_link_to_form, strip, get_url
 from frappe.utils.pdf import get_file_data_from_writer
+from lxml import etree
 from pypdf import PdfWriter
 from result import is_err, Result, Err, Ok, is_ok
 
@@ -342,7 +343,9 @@ class SalesInvoiceAdditionalFields(Document):
         if not signed_xml:
             return Err(_('Could not find signed XML'))
 
-        self._validate_before_sending(settings, signed_xml)
+        if invoice_type != 'Standard':
+            # A standard invoice is validated by ZATCA itself on the spot, and its buyer is waiting for the answer.
+            self._validate_before_sending(settings, signed_xml)
 
         if self.precomputed_invoice:
             device_id = frappe.db.get_value('ZATCA Precomputed Invoice', self.precomputed_invoice, 'device_id')
@@ -535,6 +538,8 @@ class SalesInvoiceAdditionalFields(Document):
             value = cast(ReportOrClearInvoiceResult, result.ok_value)
             zatca_message = value.raw_response
             status = value.status
+            if invoice_type == 'Standard' and value.cleared_invoice:
+                self._use_cleared_qr(value.cleared_invoice)
 
         self._add_integration_log_document(
             zatca_message=zatca_message,
@@ -545,6 +550,16 @@ class SalesInvoiceAdditionalFields(Document):
         self.integration_status = integration_status
         self.last_attempt = now_datetime()
         return integration_status
+
+    def _use_cleared_qr(self, cleared_invoice: str):
+        """ZATCA stamps a standard invoice when it clears it, and the buyer's copy carries the QR code of that stamp."""
+        try:
+            root = etree.fromstring(base64.b64decode(cleared_invoice))
+            for reference in root.iter('{*}AdditionalDocumentReference'):
+                if reference.findtext('{*}ID') == 'QR':
+                    self.qr_code = reference.findtext('.//{*}EmbeddedDocumentBinaryObject') or self.qr_code
+        except Exception:
+            logger.warning(f'Could not read the cleared invoice of {self.name}', exc_info=True)
 
     def _compute_sum_of_charges(self, taxes: list) -> float:
         total = 0.0
