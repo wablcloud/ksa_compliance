@@ -13,6 +13,9 @@ add_to_apps_screen = [
         'logo': '/assets/ksa_compliance/images/zatca-icon.svg',
         'title': 'ZATCA',
         'route': '/desk/zatca',
+        # Without this Frappe offers the app to customers and suppliers too, and sends them to a page they
+        # cannot open right after they sign in.
+        'has_permission': 'ksa_compliance.has_app_permission',
     }
 ]
 
