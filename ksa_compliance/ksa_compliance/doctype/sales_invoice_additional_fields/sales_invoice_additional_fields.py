@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import html
+import os
 import uuid
 from io import BytesIO
 from typing import cast, Optional, Literal
@@ -175,7 +176,12 @@ class SalesInvoiceAdditionalFields(Document):
         self.integration_status = 'Ready For Batch'
         self.is_latest = True
         # Mark any pre-existing sales invoice additional fields as no longer being latest
-        frappe.db.set_value('Sales Invoice Additional Fields', {'sales_invoice': self.sales_invoice}, 'is_latest', 0)
+        # Only when there are any: the update has no index to use, so it locks the whole table, and two tills signing at
+        # the same moment would deadlock over it.
+        if frappe.db.exists('Sales Invoice Additional Fields', {'sales_invoice': self.sales_invoice}):
+            frappe.db.set_value(
+                'Sales Invoice Additional Fields', {'sales_invoice': self.sales_invoice}, 'is_latest', 0
+            )
 
         if self.precomputed:
             return
@@ -232,7 +238,9 @@ class SalesInvoiceAdditionalFields(Document):
             settings.zatca_cli_path, settings.java_home, invoice_xml, cert_path, settings.private_key_path
         )
 
-        if settings.validate_generated_xml and not self.is_compliance_mode:
+        # Validating takes the Java tool several seconds, and the buyer is waiting for the QR code. Unless the result
+        # decides whether the invoice may be issued, it is left to the moment of sending. See [_validate_before_sending]
+        if settings.validate_generated_xml and settings.block_invoice_on_invalid_xml and not self.is_compliance_mode:
             validation_result = cli.validate_invoice(
                 settings.zatca_cli_path,
                 settings.java_home,
@@ -297,6 +305,29 @@ class SalesInvoiceAdditionalFields(Document):
             {'invoice_counter': self.invoice_counter, 'previous_invoice_hash': self.invoice_hash},
         )
 
+    def _validate_before_sending(self, settings: ZATCABusinessSettings, signed_xml: str):
+        """Record what the validator thinks of the invoice. It informs, so it never stops the sending."""
+        if (
+            not settings.validate_generated_xml
+            or self.is_compliance_mode
+            or self.precomputed
+            or self.validation_messages
+        ):
+            return
+        path = None
+        try:
+            path = cli.write_temp_file(signed_xml, 'signed_invoice.xml')
+            result = cli.validate_invoice(
+                settings.zatca_cli_path, settings.java_home, path, settings.cert_path, self.previous_invoice_hash
+            )
+            self.validation_messages = '\n'.join(result.messages)
+            self.validation_errors = '\n'.join(result.errors_and_warnings)
+        except Exception:
+            logger.warning(f'Could not validate {self.name}', exc_info=True)
+        finally:
+            if path and os.path.exists(path):
+                os.remove(path)
+
     def submit_to_zatca(self) -> Result[str, str]:
         settings = ZATCABusinessSettings.for_invoice(self.sales_invoice, self.invoice_doctype)
         if not settings:
@@ -310,6 +341,8 @@ class SalesInvoiceAdditionalFields(Document):
         signed_xml = self.get_signed_xml()
         if not signed_xml:
             return Err(_('Could not find signed XML'))
+
+        self._validate_before_sending(settings, signed_xml)
 
         if self.precomputed_invoice:
             device_id = frappe.db.get_value('ZATCA Precomputed Invoice', self.precomputed_invoice, 'device_id')

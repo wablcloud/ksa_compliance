@@ -245,6 +245,10 @@ def generate_csr(
 def sign_invoice(
     zatca_cli_path: str, java_home: str, invoice_xml: str, cert_path: str, private_key_path: str
 ) -> SigningResult:
+    result = _sign_natively(invoice_xml, cert_path, private_key_path)
+    if result:
+        return result
+
     base_path = os.path.normpath(os.path.join(os.path.dirname(zatca_cli_path), '../'))
     invoice_path = write_temp_file(invoice_xml, 'invoice.xml')
     signed_invoice_path = get_temp_path('signed_invoice.xml')
@@ -258,6 +262,22 @@ def sign_invoice(
     with open(signed_invoice_path, 'rt') as file:
         signed_invoice = file.read()
     return SigningResult(signed_invoice, signed_invoice_path, result.data['hash'], result.data['qrCode'])
+
+
+def _sign_natively(invoice_xml: str, cert_path: str, private_key_path: str) -> Optional[SigningResult]:
+    """Same result as the Java tool in a few milliseconds. None when the invoice should go through the tool instead."""
+    if frappe.conf.get('zatca_sign_with_java'):
+        return None
+    try:
+        from ksa_compliance.native_signer import sign
+
+        with open(cert_path, 'rb') as cert, open(private_key_path, 'rb') as key:
+            signed = sign(invoice_xml, cert.read(), key.read())
+        path = write_temp_file(signed.xml, 'signed_invoice.xml')
+        return SigningResult(signed.xml, path, signed.invoice_hash, signed.qr_code)
+    except Exception:
+        logger.warning('Could not sign natively, using the Java tool', exc_info=True)
+        return None
 
 
 def validate_invoice(
